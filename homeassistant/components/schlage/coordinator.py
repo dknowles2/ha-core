@@ -5,8 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import override
 
-from pyschlage import Lock, Schlage
-from pyschlage.exceptions import Error as SchlageError, NotAuthorizedError
+from pyschlage.aio import Lock, Schlage
+from pyschlage.exceptions import NotAuthorizedError
 from pyschlage.log import LockLog
 
 from homeassistant.config_entries import ConfigEntry
@@ -15,7 +15,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, LOGGER, UPDATE_INTERVAL
+from .const import API_ERRORS, DOMAIN, LOGGER, UPDATE_INTERVAL
 
 
 @dataclass
@@ -58,24 +58,19 @@ class SchlageDataUpdateCoordinator(DataUpdateCoordinator[dict[str, LockData]]):
     async def _async_update_data(self) -> dict[str, LockData]:
         """Fetch the latest data from the Schlage API."""
         try:
-            locks = await self.hass.async_add_executor_job(self.api.locks)
+            locks = await self.api.get_locks()
         except NotAuthorizedError as ex:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="schlage_auth_failed"
             ) from ex
-        except SchlageError as ex:
+        except API_ERRORS as ex:
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="schlage_refresh_failed"
             ) from ex
-        lock_data = await asyncio.gather(
-            *(
-                self.hass.async_add_executor_job(self._get_lock_data, lock)
-                for lock in locks
-            )
-        )
+        lock_data = await asyncio.gather(*(self._get_lock_data(lock) for lock in locks))
         return {ld.lock.device_id: ld for ld in lock_data}
 
-    def _get_lock_data(self, lock: Lock) -> LockData:
+    async def _get_lock_data(self, lock: Lock) -> LockData:
         logs: list[LockLog] = []
         previous_lock_data = None
         if self.data and (previous_lock_data := self.data.get(lock.device_id)):
@@ -83,12 +78,12 @@ class SchlageDataUpdateCoordinator(DataUpdateCoordinator[dict[str, LockData]]):
             # It's not critical if we don't have the freshest data.
             logs = previous_lock_data.logs
         try:
-            logs = lock.logs()
+            logs = await self.api.get_logs(lock)
         except NotAuthorizedError as ex:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="schlage_auth_failed"
             ) from ex
-        except SchlageError as ex:
+        except API_ERRORS as ex:
             LOGGER.debug('Failed to read logs for lock "%s": %s', lock.name, ex)
 
         return LockData(lock=lock, logs=logs)

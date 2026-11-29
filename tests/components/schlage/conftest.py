@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable, Generator
 from typing import Any
 from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
-from pyschlage.lock import Lock
+from pyschlage.aio import Lock, Schlage
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -41,15 +41,14 @@ async def mock_added_config_entry(
 async def mock_add_config_entry(
     hass: HomeAssistant,
     mock_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
-    mock_schlage: Mock,
+    mock_authenticate: AsyncMock,
+    mock_schlage: AsyncMock,
     mock_lock: Mock,
 ) -> Callable[[], Awaitable[MockSchlageConfigEntry]]:
     """Return a callable that adds and sets up the mock ConfigEntry in HA."""
 
     async def callback() -> MockSchlageConfigEntry:
-        mock_schlage.locks.return_value = [mock_lock]
-        mock_schlage.users.return_value = []
+        mock_schlage.get_locks.return_value = [mock_lock]
         mock_config_entry.add_to_hass(hass)
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
@@ -69,22 +68,24 @@ def mock_setup_entry() -> Generator[AsyncMock]:
 
 
 @pytest.fixture
-def mock_schlage() -> Generator[Mock]:
-    """Mock pyschlage.Schlage."""
-    with patch(
-        "homeassistant.components.schlage.pyschlage.Schlage", autospec=True
-    ) as mock_schlage:
-        yield mock_schlage.return_value
+def mock_schlage() -> AsyncMock:
+    """Mock the authenticated pyschlage.aio.Schlage client."""
+    mock_schlage = create_autospec(Schlage, instance=True)
+    mock_schlage.user_id = "abc123"
+    mock_schlage.get_logs.return_value = []
+    return mock_schlage
 
 
 @pytest.fixture
-def mock_pyschlage_auth() -> Generator[Mock]:
-    """Mock pyschlage.Auth."""
+def mock_authenticate(mock_schlage: AsyncMock) -> Generator[AsyncMock]:
+    """Mock pyschlage.aio.Schlage.authenticate."""
+    # The integration and its config flow share the class, so one patch covers both.
     with patch(
-        "homeassistant.components.schlage.pyschlage.Auth", autospec=True
-    ) as mock_auth:
-        mock_auth.return_value.user_id = "abc123"
-        yield mock_auth.return_value
+        "homeassistant.components.schlage.Schlage.authenticate",
+        new_callable=AsyncMock,
+        return_value=mock_schlage,
+    ) as mock_authenticate:
+        yield mock_authenticate
 
 
 @pytest.fixture
@@ -92,7 +93,6 @@ def mock_lock(mock_lock_attrs: dict[str, Any]) -> Mock:
     """Mock Lock fixture."""
     mock_lock = create_autospec(Lock)
     mock_lock.configure_mock(**mock_lock_attrs)
-    mock_lock.logs.return_value = []
     mock_lock.last_changed_by.return_value = "thumbturn"
     mock_lock.keypad_disabled.return_value = False
     mock_lock.auto_lock_times.return_value = (0, 15, 30, 60, 120, 240, 360, 600)

@@ -1,8 +1,9 @@
 """Test schlage switch."""
 
 from collections.abc import Awaitable, Callable
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+from aiohttp import ClientError
 from pyschlage.exceptions import Error as SchlageError
 import pytest
 from pytest_homeassistant.common import snapshot_platform
@@ -32,6 +33,7 @@ async def test_switch_attributes(
 async def test_beeper_services(
     hass: HomeAssistant,
     mock_lock: Mock,
+    mock_schlage: AsyncMock,
     mock_added_config_entry: MockSchlageConfigEntry,
 ) -> None:
     """Test BeeperSwitch services."""
@@ -42,8 +44,8 @@ async def test_beeper_services(
         blocking=True,
     )
     await hass.async_block_till_done()
-    mock_lock.set_beeper.assert_called_once_with(False)
-    mock_lock.set_beeper.reset_mock()
+    mock_schlage.set_beeper.assert_awaited_once_with(mock_lock, False)
+    mock_schlage.set_beeper.reset_mock()
 
     await hass.services.async_call(
         SWITCH_DOMAIN,
@@ -52,7 +54,7 @@ async def test_beeper_services(
         blocking=True,
     )
     await hass.async_block_till_done()
-    mock_lock.set_beeper.assert_called_once_with(True)
+    mock_schlage.set_beeper.assert_awaited_once_with(mock_lock, True)
 
     await hass.config_entries.async_unload(mock_added_config_entry.entry_id)
 
@@ -60,6 +62,7 @@ async def test_beeper_services(
 async def test_lock_and_leave_services(
     hass: HomeAssistant,
     mock_lock: Mock,
+    mock_schlage: AsyncMock,
     mock_added_config_entry: MockSchlageConfigEntry,
 ) -> None:
     """Test LockAndLeaveSwitch services."""
@@ -70,8 +73,8 @@ async def test_lock_and_leave_services(
         blocking=True,
     )
     await hass.async_block_till_done()
-    mock_lock.set_lock_and_leave.assert_called_once_with(False)
-    mock_lock.set_lock_and_leave.reset_mock()
+    mock_schlage.set_lock_and_leave.assert_awaited_once_with(mock_lock, False)
+    mock_schlage.set_lock_and_leave.reset_mock()
 
     await hass.services.async_call(
         SWITCH_DOMAIN,
@@ -80,7 +83,7 @@ async def test_lock_and_leave_services(
         blocking=True,
     )
     await hass.async_block_till_done()
-    mock_lock.set_lock_and_leave.assert_called_once_with(True)
+    mock_schlage.set_lock_and_leave.assert_awaited_once_with(mock_lock, True)
 
     await hass.config_entries.async_unload(mock_added_config_entry.entry_id)
 
@@ -97,16 +100,20 @@ async def test_lock_and_leave_services(
     ],
 )
 @pytest.mark.parametrize("service", [SwitchService.TURN_ON, SwitchService.TURN_OFF])
+@pytest.mark.parametrize(
+    "side_effect", [SchlageError("API error"), ClientError, TimeoutError]
+)
 @pytest.mark.usefixtures("mock_added_config_entry")
 async def test_switch_services_api_error(
     hass: HomeAssistant,
-    mock_lock: Mock,
+    mock_schlage: AsyncMock,
     entity_id: str,
     method: str,
     service: SwitchService,
+    side_effect: Exception | type[Exception],
 ) -> None:
     """Test switch services raise HomeAssistantError on API failure."""
-    getattr(mock_lock, method).side_effect = SchlageError("API error")
+    getattr(mock_schlage, method).side_effect = side_effect
 
     with pytest.raises(HomeAssistantError) as exc_info:
         await hass.services.async_call(

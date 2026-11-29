@@ -1,7 +1,7 @@
 """Test Schlage binary_sensor."""
 
 from collections.abc import Awaitable, Callable
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 from pyschlage.exceptions import UnknownError
@@ -50,12 +50,13 @@ async def test_keypad_disabled_binary_sensor(
 async def test_keypad_disabled_binary_sensor_logs_failure(
     hass: HomeAssistant,
     mock_lock: Mock,
+    mock_schlage: AsyncMock,
     mock_add_config_entry: Callable[[], Awaitable[MockSchlageConfigEntry]],
 ) -> None:
     """Test the keypad_disabled binary_sensor when loading logs fails on initial setup."""
     mock_lock.keypad_disabled.reset_mock()
     mock_lock.keypad_disabled.return_value = True
-    mock_lock.logs.side_effect = UnknownError("Cannot load logs")
+    mock_schlage.get_logs.side_effect = UnknownError("Cannot load logs")
     with patch("homeassistant.components.schlage.PLATFORMS", [Platform.BINARY_SENSOR]):
         await mock_add_config_entry()
 
@@ -69,6 +70,7 @@ async def test_keypad_disabled_binary_sensor_logs_failure(
 async def test_keypad_disabled_uses_previous_logs_on_refresh_failure(
     hass: HomeAssistant,
     mock_lock: Mock,
+    mock_schlage: AsyncMock,
     mock_add_config_entry: Callable[[], Awaitable[MockSchlageConfigEntry]],
     freezer: FrozenDateTimeFactory,
 ) -> None:
@@ -82,7 +84,7 @@ async def test_keypad_disabled_uses_previous_logs_on_refresh_failure(
 
     mock_lock.keypad_disabled.reset_mock()
     mock_lock.keypad_disabled.return_value = True
-    mock_lock.logs.side_effect = UnknownError("Cannot load logs")
+    mock_schlage.get_logs.side_effect = UnknownError("Cannot load logs")
 
     freezer.tick(UPDATE_INTERVAL)
     async_fire_time_changed(hass)
