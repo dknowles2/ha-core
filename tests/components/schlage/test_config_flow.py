@@ -1,6 +1,6 @@
 """Test the Schlage config flow."""
 
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock
 
 from pyschlage.exceptions import Error as PyschlageError, NotAuthorizedError
 import pytest
@@ -42,7 +42,7 @@ def _bluetooth_discovery(address: str = "AA:BB:CC:DD:EE:FF") -> BluetoothService
 async def test_full_flow(
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
     username: str,
 ) -> None:
     """Test the full user flow, including that the username is normalized."""
@@ -61,7 +61,9 @@ async def test_full_flow(
     )
     await hass.async_block_till_done()
 
-    mock_pyschlage_auth.authenticate.assert_called_once_with()
+    mock_authenticate.assert_awaited_once_with(
+        "test-username", "test-password", session=ANY
+    )
     assert result2["type"] is FlowResultType.CREATE_ENTRY
     assert result2["title"] == "test-username"
     assert result2["data"] == {
@@ -75,7 +77,7 @@ async def test_full_flow(
 async def test_already_configured(
     hass: HomeAssistant,
     mock_added_config_entry: MockConfigEntry,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test we abort if the account is already configured."""
     init_result = await hass.config_entries.flow.async_init(
@@ -93,7 +95,9 @@ async def test_already_configured(
     )
     await hass.async_block_till_done()
 
-    mock_pyschlage_auth.authenticate.assert_called_once_with()
+    mock_authenticate.assert_awaited_once_with(
+        "test-username", "test-password", session=ANY
+    )
     assert create_result["type"] is FlowResultType.ABORT
     assert create_result["reason"] == "already_configured"
 
@@ -107,7 +111,7 @@ async def test_already_configured(
 )
 async def test_form_errors(
     hass: HomeAssistant,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
     side_effect: type[Exception],
     error: str,
 ) -> None:
@@ -116,7 +120,7 @@ async def test_form_errors(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
 
-    mock_pyschlage_auth.authenticate.side_effect = side_effect
+    mock_authenticate.side_effect = side_effect
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
@@ -127,7 +131,7 @@ async def test_form_errors(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": error}
 
-    mock_pyschlage_auth.authenticate.side_effect = None
+    mock_authenticate.side_effect = None
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
@@ -141,7 +145,7 @@ async def test_form_errors(
 async def test_reconfigure(
     hass: HomeAssistant,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test changing the email address and password of an account."""
     result = await mock_added_config_entry.start_reconfigure_flow(hass)
@@ -154,7 +158,9 @@ async def test_reconfigure(
         {"username": "New@asdf.com", "password": "new-password"},
     )
 
-    mock_pyschlage_auth.authenticate.assert_called_once_with()
+    mock_authenticate.assert_awaited_once_with(
+        "new@asdf.com", "new-password", session=ANY
+    )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert mock_added_config_entry.unique_id == "abc123"
@@ -174,14 +180,14 @@ async def test_reconfigure(
 async def test_reconfigure_errors(
     hass: HomeAssistant,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
     side_effect: type[Exception],
     error: str,
 ) -> None:
     """Test the reconfigure flow handles errors and recovers."""
     result = await mock_added_config_entry.start_reconfigure_flow(hass)
 
-    mock_pyschlage_auth.authenticate.side_effect = side_effect
+    mock_authenticate.side_effect = side_effect
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {"username": "new@asdf.com", "password": "new-password"},
@@ -189,7 +195,7 @@ async def test_reconfigure_errors(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": error}
 
-    mock_pyschlage_auth.authenticate.side_effect = None
+    mock_authenticate.side_effect = None
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {"username": "new@asdf.com", "password": "new-password"},
@@ -205,12 +211,12 @@ async def test_reconfigure_errors(
 async def test_reconfigure_wrong_account(
     hass: HomeAssistant,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test the reconfigure flow rejects a different account."""
     result = await mock_added_config_entry.start_reconfigure_flow(hass)
 
-    mock_pyschlage_auth.user_id = "bad-user-id"
+    mock_authenticate.return_value.user_id = "bad-user-id"
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {"username": "other@asdf.com", "password": "new-password"},
@@ -226,7 +232,7 @@ async def test_reconfigure_wrong_account(
 async def test_reauth(
     hass: HomeAssistant,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test reauth flow."""
     mock_added_config_entry.async_start_reauth(hass)
@@ -242,7 +248,9 @@ async def test_reauth(
     )
     await hass.async_block_till_done()
 
-    mock_pyschlage_auth.authenticate.assert_called_once_with()
+    mock_authenticate.assert_awaited_once_with(
+        "asdf@asdf.com", "new-password", session=ANY
+    )
     assert result2["type"] is FlowResultType.ABORT
     assert result2["reason"] == "reauth_successful"
     assert mock_added_config_entry.data == {
@@ -254,7 +262,7 @@ async def test_reauth(
 async def test_reauth_invalid_auth(
     hass: HomeAssistant,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test the reauth flow handles invalid auth and recovers."""
     mock_added_config_entry.async_start_reauth(hass)
@@ -265,18 +273,20 @@ async def test_reauth_invalid_auth(
     [result] = flows
     assert result["step_id"] == "reauth_confirm"
 
-    mock_pyschlage_auth.authenticate.reset_mock()
-    mock_pyschlage_auth.authenticate.side_effect = NotAuthorizedError
+    mock_authenticate.reset_mock()
+    mock_authenticate.side_effect = NotAuthorizedError
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {"password": "new-password"},
     )
 
-    mock_pyschlage_auth.authenticate.assert_called_once_with()
+    mock_authenticate.assert_awaited_once_with(
+        "asdf@asdf.com", "new-password", session=ANY
+    )
     assert result2["type"] is FlowResultType.FORM
     assert result2["errors"] == {"base": "invalid_auth"}
 
-    mock_pyschlage_auth.authenticate.side_effect = None
+    mock_authenticate.side_effect = None
     result3 = await hass.config_entries.flow.async_configure(
         result2["flow_id"],
         {"password": "new-password"},
@@ -294,10 +304,10 @@ async def test_reauth_wrong_account(
     hass: HomeAssistant,
     mock_added_config_entry: MockSchlageConfigEntry,
     mock_setup_entry: AsyncMock,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test reauth flow."""
-    mock_pyschlage_auth.user_id = "bad-user-id"
+    mock_authenticate.return_value.user_id = "bad-user-id"
     mock_added_config_entry.async_start_reauth(hass)
     await hass.async_block_till_done()
 
@@ -312,7 +322,9 @@ async def test_reauth_wrong_account(
     )
     await hass.async_block_till_done()
 
-    mock_pyschlage_auth.authenticate.assert_called_once_with()
+    mock_authenticate.assert_awaited_once_with(
+        "asdf@asdf.com", "new-password", session=ANY
+    )
     assert result2["type"] is FlowResultType.ABORT
     assert result2["reason"] == "wrong_account"
     assert mock_added_config_entry.data == {
@@ -325,7 +337,7 @@ async def test_reauth_wrong_account(
 async def test_bluetooth_discovery(
     hass: HomeAssistant,
     mock_setup_entry: AsyncMock,
-    mock_pyschlage_auth: Mock,
+    mock_authenticate: AsyncMock,
 ) -> None:
     """Test a lock discovered over Bluetooth, including error recovery."""
     result = await hass.config_entries.flow.async_init(
@@ -337,7 +349,7 @@ async def test_bluetooth_discovery(
     assert result["step_id"] == "user"
     assert result["errors"] == {}
 
-    mock_pyschlage_auth.authenticate.side_effect = NotAuthorizedError
+    mock_authenticate.side_effect = NotAuthorizedError
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {"username": "test-username", "password": "test-password"},
@@ -345,7 +357,7 @@ async def test_bluetooth_discovery(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
 
-    mock_pyschlage_auth.authenticate.side_effect = None
+    mock_authenticate.side_effect = None
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {"username": "test-username", "password": "test-password"},
@@ -391,7 +403,7 @@ async def test_bluetooth_discovery_multiple_locks(hass: HomeAssistant) -> None:
 
 
 async def test_user_flow_replaces_bluetooth_discovery(
-    hass: HomeAssistant, mock_pyschlage_auth: Mock
+    hass: HomeAssistant, mock_authenticate: AsyncMock
 ) -> None:
     """Test setting up the account manually dismisses the discovered flow."""
     await hass.config_entries.flow.async_init(

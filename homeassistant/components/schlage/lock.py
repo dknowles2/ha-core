@@ -3,13 +3,8 @@
 from datetime import datetime, time
 from typing import Any, override
 
-from pyschlage.code import (
-    AccessCode,
-    MultiRecurringSchedule,
-    RecurringSchedule,
-    TemporarySchedule,
-)
-from pyschlage.exceptions import Error as SchlageError
+from pyschlage.aio import AccessCode, NewAccessCode
+from pyschlage.code import MultiRecurringSchedule, RecurringSchedule, TemporarySchedule
 
 from homeassistant.components.lock import LockEntity
 from homeassistant.core import HomeAssistant, ServiceResponse, callback
@@ -17,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import API_ERRORS, DOMAIN
 from .coordinator import LockData, SchlageConfigEntry, SchlageDataUpdateCoordinator
 from .entity import SchlageEntity
 
@@ -71,13 +66,17 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
     @override
     async def async_lock(self, **kwargs: Any) -> None:
         """Lock the device."""
-        await self._async_send_command(self._lock.lock)
+        await self._async_send_command(
+            self.coordinator.api.set_locked, self._lock, True
+        )
         await self.coordinator.async_request_refresh()
 
     @override
     async def async_unlock(self, **kwargs: Any) -> None:
         """Unlock the device."""
-        await self._async_send_command(self._lock.unlock)
+        await self._async_send_command(
+            self.coordinator.api.set_locked, self._lock, False
+        )
         await self.coordinator.async_request_refresh()
 
     @staticmethod
@@ -85,12 +84,10 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
         """Normalize a code name for comparison."""
         return name.lower().strip()
 
-    def _validate_code_name(
-        self, codes: dict[str, AccessCode] | None, name: str
-    ) -> None:
+    def _validate_code_name(self, codes: dict[str, AccessCode], name: str) -> None:
         """Validate that the code name doesn't already exist."""
         normalized = self._normalize_code_name(name)
-        if codes and any(
+        if any(
             self._normalize_code_name(code.name) == normalized
             for code in codes.values()
         ):
@@ -100,28 +97,24 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
                 translation_placeholders={"name": name},
             )
 
-    def _validate_code_value(
-        self, codes: dict[str, AccessCode] | None, code: str
-    ) -> None:
+    def _validate_code_value(self, codes: dict[str, AccessCode], code: str) -> None:
         """Validate that the code value doesn't already exist."""
-        if codes and any(
-            existing_code.code == code for existing_code in codes.values()
-        ):
+        if any(existing_code.code == code for existing_code in codes.values()):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="schlage_code_exists",
             )
 
-    async def _async_fetch_access_codes(self) -> dict[str, AccessCode] | None:
-        """Fetch access codes from the lock on demand."""
+    async def _async_fetch_access_codes(self) -> dict[str, AccessCode]:
+        """Fetch access codes from the lock on demand, keyed by their ID."""
         try:
-            await self.hass.async_add_executor_job(self._lock.refresh_access_codes)
-        except SchlageError as ex:
+            codes = await self.coordinator.api.get_access_codes(self._lock)
+        except API_ERRORS as ex:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="schlage_refresh_failed",
             ) from ex
-        return self._lock.access_codes
+        return {code.access_code_id: code for code in codes}
 
     async def add_code(
         self,
@@ -164,17 +157,15 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
         self._validate_code_name(codes, name)
         self._validate_code_value(codes, code)
 
-        access_code = AccessCode(
+        access_code = NewAccessCode(
             name=name,
             code=code,
             notify_on_use=notify_on_use,
             schedule=schedule,
         )
         try:
-            await self.hass.async_add_executor_job(
-                self._lock.add_access_code, access_code
-            )
-        except SchlageError as ex:
+            await self.coordinator.api.add_access_code(self._lock, access_code)
+        except API_ERRORS as ex:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="schlage_add_code_failed",
@@ -184,9 +175,6 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
     async def delete_code(self, name: str) -> None:
         """Delete a lock code."""
         codes = await self._async_fetch_access_codes()
-        if not codes:
-            return
-
         normalized = self._normalize_code_name(name)
         code_id_to_delete = next(
             (
@@ -202,8 +190,8 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
             return
 
         try:
-            await self.hass.async_add_executor_job(codes[code_id_to_delete].delete)
-        except SchlageError as ex:
+            await self.coordinator.api.delete_access_code(codes[code_id_to_delete])
+        except API_ERRORS as ex:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="schlage_delete_code_failed",
@@ -256,18 +244,13 @@ class SchlageLockEntity(SchlageEntity, LockEntity):
 
     async def get_codes(self) -> ServiceResponse:
         """Get lock codes."""
-        await self._async_fetch_access_codes()
-
-        if self._lock.access_codes:
-            return {
-                code: {
-                    "name": self._lock.access_codes[code].name,
-                    "code": self._lock.access_codes[code].code,
-                    "access_code_id": self._lock.access_codes[code].access_code_id,
-                    "schedule": self._serialize_schedule(
-                        self._lock.access_codes[code].schedule
-                    ),
-                }
-                for code in self._lock.access_codes
+        codes = await self._async_fetch_access_codes()
+        return {
+            code_id: {
+                "name": code.name,
+                "code": code.code,
+                "access_code_id": code.access_code_id,
+                "schedule": self._serialize_schedule(code.schedule),
             }
-        return {}
+            for code_id, code in codes.items()
+        }

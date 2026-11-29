@@ -1,12 +1,14 @@
 """Tests for the Schlage integration."""
 
 from typing import Any
-from unittest.mock import Mock, create_autospec, patch
+from unittest.mock import AsyncMock, Mock, create_autospec
 
+from aiohttp import ClientError
 from freezegun.api import FrozenDateTimeFactory
 from pycognito.exceptions import WarrantException
+from pyschlage.aio import Lock
 from pyschlage.exceptions import Error, NotAuthorizedError
-from pyschlage.lock import Lock
+import pytest
 from pytest_homeassistant.common import async_fire_time_changed
 from syrupy.assertion import SnapshotAssertion
 
@@ -19,52 +21,69 @@ from homeassistant.helpers.device_registry import DeviceRegistry
 from . import MockSchlageConfigEntry
 
 
-@patch(
-    "homeassistant.components.schlage.pyschlage.Auth",
-    side_effect=WarrantException,
-)
+@pytest.mark.parametrize("side_effect", [NotAuthorizedError, WarrantException])
 async def test_auth_failed(
-    mock_auth: Mock, hass: HomeAssistant, mock_config_entry: MockSchlageConfigEntry
+    hass: HomeAssistant,
+    mock_config_entry: MockSchlageConfigEntry,
+    mock_authenticate: AsyncMock,
+    side_effect: type[Exception],
 ) -> None:
     """Test failed auth on setup."""
+    mock_authenticate.side_effect = side_effect
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_auth.call_count == 1
+    assert mock_authenticate.await_count == 1
     assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
     assert mock_config_entry.error_reason_translation_key == "schlage_auth_failed"
+
+
+@pytest.mark.parametrize("side_effect", [Error, ClientError, TimeoutError])
+async def test_auth_not_ready(
+    hass: HomeAssistant,
+    mock_config_entry: MockSchlageConfigEntry,
+    mock_authenticate: AsyncMock,
+    side_effect: type[Exception],
+) -> None:
+    """Test setup is retried when authentication cannot reach the service."""
+    mock_authenticate.side_effect = side_effect
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
 
 
 async def test_update_data_fails(
     hass: HomeAssistant,
     mock_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
-    mock_schlage: Mock,
+    mock_authenticate: AsyncMock,
+    mock_schlage: AsyncMock,
 ) -> None:
     """Test that we properly handle API errors."""
-    mock_schlage.locks.side_effect = Error
+    mock_schlage.get_locks.side_effect = Error
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_schlage.locks.call_count == 1
+    assert mock_schlage.get_locks.call_count == 1
     assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
 
 
 async def test_update_data_auth_error(
     hass: HomeAssistant,
     mock_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
-    mock_schlage: Mock,
+    mock_authenticate: AsyncMock,
+    mock_schlage: AsyncMock,
 ) -> None:
     """Test that we properly handle API errors."""
-    mock_schlage.locks.side_effect = NotAuthorizedError
+    mock_schlage.get_locks.side_effect = NotAuthorizedError
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_schlage.locks.call_count == 1
+    assert mock_schlage.get_locks.call_count == 1
     assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
     assert mock_config_entry.error_reason_translation_key == "schlage_auth_failed"
 
@@ -72,19 +91,18 @@ async def test_update_data_auth_error(
 async def test_update_data_get_logs_auth_error(
     hass: HomeAssistant,
     mock_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
-    mock_schlage: Mock,
+    mock_authenticate: AsyncMock,
+    mock_schlage: AsyncMock,
     mock_lock: Mock,
 ) -> None:
     """Test that we properly handle API errors."""
-    mock_schlage.locks.return_value = [mock_lock]
-    mock_lock.logs.reset_mock()
-    mock_lock.logs.side_effect = NotAuthorizedError
+    mock_schlage.get_locks.return_value = [mock_lock]
+    mock_schlage.get_logs.side_effect = NotAuthorizedError
     mock_config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_schlage.locks.call_count == 1
+    assert mock_schlage.get_locks.call_count == 1
     assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
     assert mock_config_entry.error_reason_translation_key == "schlage_auth_failed"
 
@@ -92,8 +110,8 @@ async def test_update_data_get_logs_auth_error(
 async def test_load_unload_config_entry(
     hass: HomeAssistant,
     mock_config_entry: MockSchlageConfigEntry,
-    mock_pyschlage_auth: Mock,
-    mock_schlage: Mock,
+    mock_authenticate: AsyncMock,
+    mock_schlage: AsyncMock,
 ) -> None:
     """Test the Schlage configuration entry loading/unloading."""
     mock_config_entry.add_to_hass(hass)
@@ -124,7 +142,7 @@ async def test_auto_add_device(
     hass: HomeAssistant,
     device_registry: DeviceRegistry,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_schlage: Mock,
+    mock_schlage: AsyncMock,
     mock_lock: Mock,
     mock_lock_attrs: dict[str, Any],
     freezer: FrozenDateTimeFactory,
@@ -142,7 +160,7 @@ async def test_auto_add_device(
     mock_lock_attrs["device_id"] = "test2"
     new_mock_lock = create_autospec(Lock)
     new_mock_lock.configure_mock(**mock_lock_attrs)
-    mock_schlage.locks.return_value = [mock_lock, new_mock_lock]
+    mock_schlage.get_locks.return_value = [mock_lock, new_mock_lock]
 
     # Make the coordinator refresh data.
     freezer.tick(UPDATE_INTERVAL)
@@ -164,7 +182,7 @@ async def test_auto_remove_device(
     hass: HomeAssistant,
     device_registry: DeviceRegistry,
     mock_added_config_entry: MockSchlageConfigEntry,
-    mock_schlage: Mock,
+    mock_schlage: AsyncMock,
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """Test new devices are auto-added to the device registry."""
@@ -175,7 +193,7 @@ async def test_auto_remove_device(
         is not None
     )
 
-    mock_schlage.locks.return_value = []
+    mock_schlage.get_locks.return_value = []
 
     # Make the coordinator refresh data.
     freezer.tick(UPDATE_INTERVAL)
